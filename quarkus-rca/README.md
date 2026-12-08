@@ -6,7 +6,7 @@ An end-to-end demo that deploys a **quarkus-perf** workload engineered for chaos
 
 ## What the Demo Does
 
-- Runs the [Causa RCA installer](https://github.com/causaai/installer) — provisions Causa Backend, Causa MCP, Kubernetes MCP Server, Quarkus MCP Server, Jafra Ecosystem, Jafra MCP Server, PostgreSQL, and Prometheus
+- Runs the [Causa RCA installer](https://github.com/causaai/installer) — provisions Causa Backend, Causa MCP, Kubernetes MCP Server, Quarkus MCP Server, GitHub MCP Server, Jafra Ecosystem, Jafra MCP Server, PostgreSQL, and Prometheus
 - Deploys **quarkus-perf** with all three chaos scenarios enabled (`large-response`, `idle-timeout`, `memory-cache`) and starts a load-gen job
 - Patches `causa-backend` with `CAUSA_MCP_QUARKUS_METRICS_BASE_URL` so the Quarkus MCP server scrapes live metrics from the workload
 - Pushes LLM credentials to Causa Backend (Vertex AI, Bob, Anthropic, OpenAI, and others)
@@ -73,8 +73,9 @@ cd causa-demos/quarkus-rca
 
 ### Image overrides
 
-`images.env` is sourced automatically at startup. Edit it directly to override the default container images passed to the installer (e.g. `CAUSA_BACKEND_IMAGE`, `K8S_MCP_SERVER_IMAGE`, `QUARKUS_MCP_IMAGE`, `JAFRA_MCP_IMAGE`). Leave a variable unset or empty to use the installer's own default.
+`images.env` is sourced automatically at startup. Edit it directly to override the default container images passed to the installer (e.g. `CAUSA_BACKEND_IMAGE`, `K8S_MCP_SERVER_IMAGE`, `QUARKUS_MCP_IMAGE`, `JAFRA_MCP_IMAGE`, `GITHUB_MCP_SERVER_IMAGE`). Leave a variable unset or empty to use the installer's own default.
 
+> `GITHUB_MCP_SERVER_IMAGE` is commented out by default. The GitHub MCP module exists only in installer branches that include it, and older installers reject the `--github-mcp-server-image` flag. Use `--installer-branch` to select such a branch.
 
 ## MCP Server Registration
 
