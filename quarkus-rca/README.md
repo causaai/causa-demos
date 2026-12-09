@@ -75,7 +75,6 @@ cd causa-demos/quarkus-rca
 
 `images.env` is sourced automatically at startup. Edit it directly to override the default container images passed to the installer (e.g. `CAUSA_BACKEND_IMAGE`, `K8S_MCP_SERVER_IMAGE`, `QUARKUS_MCP_IMAGE`, `JAFRA_MCP_IMAGE`, `GITHUB_MCP_SERVER_IMAGE`). Leave a variable unset or empty to use the installer's own default.
 
-> `GITHUB_MCP_SERVER_IMAGE` is commented out by default. The GitHub MCP module exists only in installer branches that include it, and older installers reject the `--github-mcp-server-image` flag. Use `--installer-branch` to select such a branch.
 
 ## MCP Server Registration
 
