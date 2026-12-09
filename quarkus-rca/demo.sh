@@ -605,6 +605,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         _INSTALL_ARGS+=(--async-profiler-mcp-image "$ASYNC_PROFILER_MCP_IMAGE")
     [[ -n "${QUARKUS_MCP_IMAGE:-}" ]] && \
         _INSTALL_ARGS+=(--quarkus-mcp-image "$QUARKUS_MCP_IMAGE")
+    [[ -n "${GITHUB_MCP_SERVER_IMAGE:-}" ]] && \
+        _INSTALL_ARGS+=(--github-mcp-server-image "$GITHUB_MCP_SERVER_IMAGE")
 
     write_to_log_file "INFO" "Running: bash $INSTALL_SCRIPT ${_INSTALL_ARGS[*]}"
 
