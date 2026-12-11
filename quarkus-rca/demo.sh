@@ -91,6 +91,7 @@ SKILL_PATH=""
 TERMINATE=false
 DELETE_CLUSTER=false
 SKIP_INSTALLER=false
+SKIP_WORKLOAD=false
 DEMO_DIR="$SCRIPT_DIR/artifacts"
 
 WORKLOAD_APP_NAME="quarkus-perf"
@@ -139,7 +140,7 @@ PORTFORWARD_PID_FILE="$DEMO_DIR/.portforward.pids"
 show_help() {
     echo "Quarkus RCA Demo Script"
     echo ""
-    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [-h]"
+    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [-h]"
     echo ""
     echo "Options:"
     echo "    --target TARGET          Target platform: kind, openshift, vm, etc. (default: kind)"
@@ -156,6 +157,9 @@ show_help() {
     echo "    --delete-cluster         Also delete the Kind cluster when terminating (kind target only)."
     echo "                             Must be used together with -t."
     echo "    --skip-installer         Skip running install.sh (use when stack is already deployed)"
+    echo "    --skip-workload          Skip cloning chaos-lab and deploying the quarkus-perf workload + load-gen"
+    echo "                             (CAUSA_MCP_QUARKUS_METRICS_BASE_URL is still patched if a quarkus-perf"
+    echo "                             Service already exists in the namespace)"
     echo "    --installer-url URL      Git URL of the installer repo"
     echo "                             Default: https://github.com/causaai/installer"
     echo "    --installer-branch BRANCH  Branch to check out from the installer repo"
@@ -243,6 +247,7 @@ while [[ $# -gt 0 ]]; do
         -t)               TERMINATE=true; shift ;;
         --delete-cluster) [[ "$TERMINATE" == "true" ]] || { echo "ERROR: --delete-cluster requires -t" >&2; exit 1; }; DELETE_CLUSTER=true; shift ;;
         --skip-installer) SKIP_INSTALLER=true; shift ;;
+        --skip-workload)  SKIP_WORKLOAD=true; shift ;;
         --installer-url)
             [[ -z "${2:-}" ]] && { echo "ERROR: value required for --installer-url" >&2; exit 1; }
             INSTALLER_URL="$2"; shift 2 ;;
@@ -690,6 +695,11 @@ if [[ "$TARGET" == "openshift" ]]; then
     fi
 fi
 
+if [[ "$SKIP_WORKLOAD" == "true" ]]; then
+    log_section "Step 1.5 / 2: quarkus-perf workload (Skipped — --skip-workload flag set)"
+    write_to_log_file "INFO" "quarkus-perf workload install skipped by user"
+else
+
 # ===========================================================================
 # Step 1.5: Clone chaos-lab and locate quarkus-perf manifests
 # ===========================================================================
@@ -838,6 +848,7 @@ else
     log_validation_success "load-gen job (skipped — manifest not found)"
 fi
 
+fi  # end: SKIP_WORKLOAD == false (Step 1.5 + Step 2)
 
 # ===========================================================================
 # Step 2.5: Patch causa-backend with the quarkus-perf metrics base URL
@@ -853,12 +864,16 @@ log_section "Step 2.5: Setting CAUSA_MCP_QUARKUS_METRICS_BASE_URL on causa-backe
 # Discover the ClusterIP Service for the quarkus-perf workload.
 # We look up the first Service whose selector targets app=quarkus-perf
 # (i.e. the same label used by the Deployment) and read its name + port.
+# Only ClusterIP Services are accepted — an ExternalName Service would make the
+# backend send metrics requests to an arbitrary external host.
 _QP_SVC_NAME=$(kubectl get svc -n "$NAMESPACE" \
     -l "app=${WORKLOAD_APP_NAME}" \
-    -o jsonpath='{.items[0].metadata.name}' 2>>"$LOG_FILE" || true)
-_QP_SVC_PORT=$(kubectl get svc -n "$NAMESPACE" \
-    -l "app=${WORKLOAD_APP_NAME}" \
-    -o jsonpath='{.items[0].spec.ports[0].port}' 2>>"$LOG_FILE" || true)
+    -o jsonpath='{.items[?(@.spec.type=="ClusterIP")].metadata.name}' 2>>"$LOG_FILE" | awk '{print $1}' || true)
+_QP_SVC_PORT=""
+if [[ -n "$_QP_SVC_NAME" ]]; then
+    _QP_SVC_PORT=$(kubectl get svc "$_QP_SVC_NAME" -n "$NAMESPACE" \
+        -o jsonpath='{.spec.ports[0].port}' 2>>"$LOG_FILE" || true)
+fi
 
 if [[ -n "$_QP_SVC_NAME" && -n "$_QP_SVC_PORT" ]]; then
     # Build the in-cluster DNS URL: <svc>.<namespace>.svc.cluster.local:<port>
@@ -1133,6 +1148,12 @@ _POD_DISPLAY="${_QP_POD:-quarkus-perf-<generated-suffix>}"
     echo -e "${COLOR_BOLD_GREEN}  Demo is ready. Open your AI assistant.${COLOR_RESET}"
     echo -e "${COLOR_CYAN}${COLOR_BOLD}========================================${COLOR_RESET}"
     echo ""
+    if [[ "$SKIP_WORKLOAD" == "true" && -z "$_QP_POD" ]]; then
+    echo -e "${COLOR_BOLD_YELLOW}What's happening:${COLOR_RESET}"
+    echo -e "  • quarkus-perf workload install was skipped (--skip-workload) and no quarkus-perf pod was found in ${NAMESPACE}"
+    echo -e "  • The Causa RCA stack is ready; point the causa-rca skill at your own application"
+    echo ""
+    else
     echo -e "${COLOR_BOLD_YELLOW}What's happening:${COLOR_RESET}"
     echo -e "  • quarkus-perf is running with 3 enabled chaos scenarios from chaos-lab"
     echo -e "  • ${SCENARIO_HTTP_LARGE_RESPONSE}: CHAOS_HTTP_LARGE_RESPONSE_ENABLED=true"
@@ -1174,6 +1195,7 @@ _POD_DISPLAY="${_QP_POD:-quarkus-perf-<generated-suffix>}"
     echo -e "  3. Initiate RCA for ${WORKLOAD_APP_NAME} in namespace ${NAMESPACE} when needed"
     echo -e "  4. Poll until COMPLETED, then present root cause + fix"
     echo ""
+    fi
     echo -e "${COLOR_CYAN}Note:${COLOR_RESET} You can prompt immediately — no need to wait for an OOMKill."
     echo -e "  Watch pod restarts: ${COLOR_BOLD}kubectl get pods -n ${NAMESPACE} -w${COLOR_RESET}"
     echo ""

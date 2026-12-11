@@ -68,7 +68,9 @@ terminate_demo() {
         # artifacts directory is missing (e.g. first -t run on a fresh clone).
         local workload_manifest="$demo_dir/quarkus-perf-deploy.rendered.yaml"
         start_spinner "Deleting quarkus-perf deployment..."
-        if [[ -f "$workload_manifest" ]]; then
+        # Only trust the rendered manifest if it was rendered for THIS namespace;
+        # a stale one from a run in another namespace must not be used.
+        if [[ -f "$workload_manifest" ]] && grep -qE "^[[:space:]]*namespace:[[:space:]]*\"?${namespace}\"?[[:space:]]*$" "$workload_manifest"; then
             log_file_only "Deleting quarkus-perf via manifest: $workload_manifest"
             kubectl delete -f "$workload_manifest" -n "$namespace" \
                 --ignore-not-found=true >>"$LOG_FILE" 2>&1
