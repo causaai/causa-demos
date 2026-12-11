@@ -862,12 +862,16 @@ log_section "Step 2.5: Setting CAUSA_MCP_QUARKUS_METRICS_BASE_URL on causa-backe
 # Discover the ClusterIP Service for the quarkus-perf workload.
 # We look up the first Service whose selector targets app=quarkus-perf
 # (i.e. the same label used by the Deployment) and read its name + port.
+# Only ClusterIP Services are accepted — an ExternalName Service would make the
+# backend send metrics requests to an arbitrary external host.
 _QP_SVC_NAME=$(kubectl get svc -n "$NAMESPACE" \
     -l "app=${WORKLOAD_APP_NAME}" \
-    -o jsonpath='{.items[0].metadata.name}' 2>>"$LOG_FILE" || true)
-_QP_SVC_PORT=$(kubectl get svc -n "$NAMESPACE" \
-    -l "app=${WORKLOAD_APP_NAME}" \
-    -o jsonpath='{.items[0].spec.ports[0].port}' 2>>"$LOG_FILE" || true)
+    -o jsonpath='{.items[?(@.spec.type=="ClusterIP")].metadata.name}' 2>>"$LOG_FILE" | awk '{print $1}' || true)
+_QP_SVC_PORT=""
+if [[ -n "$_QP_SVC_NAME" ]]; then
+    _QP_SVC_PORT=$(kubectl get svc "$_QP_SVC_NAME" -n "$NAMESPACE" \
+        -o jsonpath='{.spec.ports[0].port}' 2>>"$LOG_FILE" || true)
+fi
 
 if [[ -n "$_QP_SVC_NAME" && -n "$_QP_SVC_PORT" ]]; then
     # Build the in-cluster DNS URL: <svc>.<namespace>.svc.cluster.local:<port>
@@ -1142,6 +1146,12 @@ _POD_DISPLAY="${_QP_POD:-quarkus-perf-<generated-suffix>}"
     echo -e "${COLOR_BOLD_GREEN}  Demo is ready. Open your AI assistant.${COLOR_RESET}"
     echo -e "${COLOR_CYAN}${COLOR_BOLD}========================================${COLOR_RESET}"
     echo ""
+    if [[ "$SKIP_WORKLOAD" == "true" && -z "$_QP_POD" ]]; then
+    echo -e "${COLOR_BOLD_YELLOW}What's happening:${COLOR_RESET}"
+    echo -e "  • quarkus-perf workload install was skipped (--skip-workload) and no quarkus-perf pod was found in ${NAMESPACE}"
+    echo -e "  • The Causa RCA stack is ready; point the causa-rca skill at your own application"
+    echo ""
+    else
     echo -e "${COLOR_BOLD_YELLOW}What's happening:${COLOR_RESET}"
     echo -e "  • quarkus-perf is running with 3 enabled chaos scenarios from chaos-lab"
     echo -e "  • ${SCENARIO_HTTP_LARGE_RESPONSE}: CHAOS_HTTP_LARGE_RESPONSE_ENABLED=true"
@@ -1183,6 +1193,7 @@ _POD_DISPLAY="${_QP_POD:-quarkus-perf-<generated-suffix>}"
     echo -e "  3. Initiate RCA for ${WORKLOAD_APP_NAME} in namespace ${NAMESPACE} when needed"
     echo -e "  4. Poll until COMPLETED, then present root cause + fix"
     echo ""
+    fi
     echo -e "${COLOR_CYAN}Note:${COLOR_RESET} You can prompt immediately — no need to wait for an OOMKill."
     echo -e "  Watch pod restarts: ${COLOR_BOLD}kubectl get pods -n ${NAMESPACE} -w${COLOR_RESET}"
     echo ""
