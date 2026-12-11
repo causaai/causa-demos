@@ -91,6 +91,7 @@ SKILL_PATH=""
 TERMINATE=false
 DELETE_CLUSTER=false
 SKIP_INSTALLER=false
+SKIP_WORKLOAD=false
 DEMO_DIR="$SCRIPT_DIR/artifacts"
 
 WORKLOAD_APP_NAME="quarkus-perf"
@@ -139,7 +140,7 @@ PORTFORWARD_PID_FILE="$DEMO_DIR/.portforward.pids"
 show_help() {
     echo "Quarkus RCA Demo Script"
     echo ""
-    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [-h]"
+    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [-h]"
     echo ""
     echo "Options:"
     echo "    --target TARGET          Target platform: kind, openshift, vm, etc. (default: kind)"
@@ -156,6 +157,9 @@ show_help() {
     echo "    --delete-cluster         Also delete the Kind cluster when terminating (kind target only)."
     echo "                             Must be used together with -t."
     echo "    --skip-installer         Skip running install.sh (use when stack is already deployed)"
+    echo "    --skip-workload          Skip cloning chaos-lab and deploying the quarkus-perf workload + load-gen"
+    echo "                             (CAUSA_MCP_QUARKUS_METRICS_BASE_URL is still patched if a quarkus-perf"
+    echo "                             Service already exists in the namespace)"
     echo "    --installer-url URL      Git URL of the installer repo"
     echo "                             Default: https://github.com/causaai/installer"
     echo "    --installer-branch BRANCH  Branch to check out from the installer repo"
@@ -243,6 +247,7 @@ while [[ $# -gt 0 ]]; do
         -t)               TERMINATE=true; shift ;;
         --delete-cluster) [[ "$TERMINATE" == "true" ]] || { echo "ERROR: --delete-cluster requires -t" >&2; exit 1; }; DELETE_CLUSTER=true; shift ;;
         --skip-installer) SKIP_INSTALLER=true; shift ;;
+        --skip-workload)  SKIP_WORKLOAD=true; shift ;;
         --installer-url)
             [[ -z "${2:-}" ]] && { echo "ERROR: value required for --installer-url" >&2; exit 1; }
             INSTALLER_URL="$2"; shift 2 ;;
@@ -688,6 +693,11 @@ if [[ "$TARGET" == "openshift" ]]; then
     fi
 fi
 
+if [[ "$SKIP_WORKLOAD" == "true" ]]; then
+    log_section "Step 1.5 / 2: quarkus-perf workload (Skipped — --skip-workload flag set)"
+    write_to_log_file "INFO" "quarkus-perf workload install skipped by user"
+else
+
 # ===========================================================================
 # Step 1.5: Clone chaos-lab and locate quarkus-perf manifests
 # ===========================================================================
@@ -836,6 +846,7 @@ else
     log_validation_success "load-gen job (skipped — manifest not found)"
 fi
 
+fi  # end: SKIP_WORKLOAD == false (Step 1.5 + Step 2)
 
 # ===========================================================================
 # Step 2.5: Patch causa-backend with the quarkus-perf metrics base URL
