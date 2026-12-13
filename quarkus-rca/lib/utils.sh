@@ -272,7 +272,10 @@ JAFRA_LABELS = {
 }
 JAFRA_ANNOTATION = {"jafra.io/containers": "quarkus-perf"}
 
-CAUSA_LABELS = {"causa.ai/monitoring": "true"}
+CAUSA_LABELS = {
+    "causa.ai/monitoring": "true",
+    "repository_url": "https://github.com/shekhar316/quarkus-perf-sample-app.git",
+}
 
 def patch_deployment(doc):
     """Patch a single Deployment document in-place."""
