@@ -161,9 +161,9 @@ show_help() {
     echo "                             (CAUSA_MCP_QUARKUS_METRICS_BASE_URL is still patched if a quarkus-perf"
     echo "                             Service already exists in the namespace)"
     echo "    --installer-url URL      Git URL of the installer repo"
-    echo "                             Default: https://github.com/causaai/installer"
+    echo "                             Default: https://github.com/shekhar316/installer"
     echo "    --installer-branch BRANCH  Branch to check out from the installer repo"
-    echo "                               Default: main"
+    echo "                               Default: demo-1412"
     echo "    --chaos-lab-url URL      Git URL of the chaos-lab repo"
     echo "                             Default: https://github.com/causaai/chaos-lab.git"
     echo "    --chaos-lab-branch BRANCH  Branch to check out from the chaos-lab repo"
@@ -557,6 +557,9 @@ fi
 INSTALLER_DIR="$DEMO_DIR/$INSTALLER_NAME"
 
 if [[ "$SKIP_INSTALLER" == "false" ]]; then
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
+
     start_spinner "Cloning installer (branch: $INSTALLER_BRANCH)..."
     if ! clone_repo "$INSTALLER_URL" "$INSTALLER_DIR" "$INSTALLER_BRANCH" \
             2>&1 | sed 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE"; then
@@ -577,6 +580,15 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         log_error "Expected: $INSTALL_SCRIPT"
         exit 1
     fi
+
+
+
+    # Write llm.env values into the cloned installer's causa-llm-secrets
+    # manifest so install.sh deploys causa-backend with GCP/LLM credentials set.
+    if ! inject_llm_into_installer "$LLM_ENV_FILE" "$INSTALLER_DIR"; then
+        exit 1
+    fi
+
 
     # ---------------------------------------------------------------------------
     # 1b: Run install.sh with --target $TARGET and image overrides
@@ -620,6 +632,9 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
     /usr/bin/env bash "$INSTALL_SCRIPT" "${_INSTALL_ARGS[@]}" \
         2>&1 | tee -a "$LOG_FILE"
     _install_rc=${PIPESTATUS[0]}
+
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
 
     if [[ $_install_rc -ne 0 ]]; then
         log_error "install.sh failed (exit code: $_install_rc). Check log: $LOG_FILE"

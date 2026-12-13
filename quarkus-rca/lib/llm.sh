@@ -25,6 +25,9 @@
 if [[ -n "${LLM_LIB_LOADED:-}" ]]; then return 0; fi
 readonly LLM_LIB_LOADED=1
 
+# Path of the LLM Secret manifest inside the installer repo.
+readonly LLM_SECRET_MANIFEST="manifests/causa/base/secret-llm.yaml"
+
 # ---------------------------------------------------------------------------
 # validate_llm_config  LLM_ENV_FILE
 #
@@ -118,6 +121,77 @@ validate_llm_config() {
 }
 
 # ---------------------------------------------------------------------------
+# inject_llm_into_installer  LLM_ENV_FILE  INSTALLER_DIR
+#
+# Called after the installer is cloned and BEFORE install.sh runs.
+# Writes GCP_PROJECT, GCP_LOCATION, and VERTEX_SA_JSON (base64) into
+# the cloned installer's manifests/causa/base/secret-llm.yaml so that
+# install.sh deploys causa-backend with LLM secrets already populated.
+# ---------------------------------------------------------------------------
+inject_llm_into_installer() {
+    local llm_env_file="$1"
+    local installer_dir="$2"
+    local manifest="$installer_dir/$LLM_SECRET_MANIFEST"
+
+    if [[ ! -f "$llm_env_file" ]]; then
+        log_file_only "llm.env not found — leaving $manifest unchanged"
+        return 0
+    fi
+
+    if [[ ! -f "$manifest" ]]; then
+        log_file_only "Installer has no $LLM_SECRET_MANIFEST — skipping manifest injection"
+        return 0
+    fi
+
+    local project location creds_file sa_b64=""
+    project=$(bash -c "set -a; source \"\$1\"; printf '%s' \"\${VERTEX_PROJECT_ID:-\${GCP_PROJECT:-}}\"" _ "$llm_env_file")
+    location=$(bash -c "set -a; source \"\$1\"; printf '%s' \"\${VERTEX_LOCATION:-\${GCP_LOCATION:-}}\"" _ "$llm_env_file")
+    creds_file=$(bash -c "set -a; source \"\$1\"; eval echo \"\${GOOGLE_APPLICATION_CREDENTIALS:-}\"" _ "$llm_env_file")
+
+    if [[ -n "$creds_file" && "$creds_file" != /* ]]; then
+        creds_file="$(dirname "$llm_env_file")/$creds_file"
+    fi
+    if [[ -z "$creds_file" || ! -f "$creds_file" ]]; then
+        local _fallback
+        _fallback="$(dirname "$llm_env_file")/causa-gcp-key.json"
+        [[ -f "$_fallback" ]] && creds_file="$_fallback"
+    fi
+
+    if [[ -f "$creds_file" ]]; then
+        sa_b64=$(base64 < "$creds_file" | tr -d '\n')
+    fi
+
+    python3 - "$manifest" "$project" "$location" "$sa_b64" <<'PYEOF'
+import json, os, re, sys
+path, proj, loc, sa = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+text = open(path).read()
+for key, val in [("GCP_PROJECT", proj), ("GCP_LOCATION", loc), ("VERTEX_SA_JSON", sa)]:
+    pattern = re.compile(r'^(\s+' + re.escape(key) + r':).*$', re.MULTILINE)
+    if pattern.search(text):
+        text = pattern.sub(lambda m: m.group(1) + " " + json.dumps(val), text, count=1)
+open(path, "w").write(text)
+PYEOF
+
+    chmod 600 "$manifest"
+    log_install_success "LLM config from llm.env added to causa-llm-secrets ($project, $location)"
+}
+
+# ---------------------------------------------------------------------------
+# restore_installer_llm_manifest  INSTALLER_DIR
+#
+# Called right after install.sh returns. Resets secret-llm.yaml to placeholder.
+# ---------------------------------------------------------------------------
+restore_installer_llm_manifest() {
+    local installer_dir="$1"
+    [[ -f "$installer_dir/$LLM_SECRET_MANIFEST" ]] || return 0
+    if ! git -C "$installer_dir" checkout -- "$LLM_SECRET_MANIFEST" >>"${LOG_FILE}" 2>&1; then
+        log_warning "Could not restore $installer_dir/$LLM_SECRET_MANIFEST — it may still contain credentials"
+        return 0
+    fi
+    log_file_only "Restored $LLM_SECRET_MANIFEST in $installer_dir"
+}
+
+# ---------------------------------------------------------------------------
 # create_llm_secrets  LLM_ENV_FILE  NAMESPACE
 #
 # Phase 1 — create K8s secrets BEFORE the installer runs.
@@ -147,9 +221,30 @@ create_llm_secrets() {
 
     case "${LLM_PROVIDER:-}" in
         vertex-ai-anthropic)
-            # Credentials are delivered via the config API POST in configure_llm_runtime
-            # (Phase 2) — no K8s Secret is needed here.
-            write_to_log_file "INFO" "create_llm_secrets: provider=vertex-ai-anthropic — credentials posted via config API, no K8s Secret needed"
+            if kubectl get secret causa-llm-secrets -n "$namespace" >>"${LOG_FILE}" 2>&1; then
+                write_to_log_file "INFO" "causa-llm-secrets already exists in $namespace — updating"
+                kubectl delete secret causa-llm-secrets -n "$namespace" >>"${LOG_FILE}" 2>&1 || true
+            fi
+
+            local creds_file
+            creds_file=$(eval echo "${GOOGLE_APPLICATION_CREDENTIALS:-}")
+            if [[ -n "$creds_file" && "$creds_file" != /* ]]; then
+                creds_file="$(dirname "$llm_env_file")/$creds_file"
+            fi
+
+            local sa_b64=""
+            if [[ -f "$creds_file" ]]; then
+                sa_b64=$(base64 < "$creds_file" | tr -d '\n')
+            fi
+
+            start_spinner "Creating causa-llm-secrets for Vertex AI..."
+            kubectl create secret generic causa-llm-secrets \
+                --from-literal=GCP_PROJECT="${VERTEX_PROJECT_ID:-}" \
+                --from-literal=GCP_LOCATION="${VERTEX_LOCATION:-}" \
+                --from-literal=VERTEX_SA_JSON="${sa_b64}" \
+                -n "$namespace" >>"${LOG_FILE}" 2>&1
+            stop_spinner
+            log_install_success "causa-llm-secrets created for Vertex AI"
             ;;
 
         anthropic|bob)
@@ -272,6 +367,12 @@ print(mapping.get(p, ''))
     if [[ -z "$provider_path" ]]; then
         write_to_log_file "INFO" "No LLM provider configured — Causa Backend will use heuristic RCA"
         log_validation_success "Causa Backend LLM config (skipped — no provider set in llm.env)"
+        return 0
+    fi
+
+    if [[ "${LLM_PROVIDER:-}" == "vertex-ai-anthropic" ]]; then
+        write_to_log_file "INFO" "Vertex AI credentials configured via causa-llm-secrets"
+        log_install_success "Causa Backend LLM configured via causa-llm-secrets (Vertex AI)"
         return 0
     fi
 
