@@ -270,12 +270,14 @@ JAFRA_LABELS = {
     "jafra.io/enabled": "true",
     "jafra.io/mode":    "continuous",
 }
-JAFRA_ANNOTATION = {"jafra.io/containers": "quarkus-perf"}
-
-CAUSA_LABELS = {
-    "causa.ai/monitoring": "true",
+# repository_url is an annotation, not a label: label values cannot contain ':' or '/'.
+# kube-state-metrics exports it via kube_pod_annotations (see installer/lib/install_prometheus.sh).
+JAFRA_ANNOTATION = {
+    "jafra.io/containers": "quarkus-perf",
     "repository_url": "https://github.com/shekhar316/quarkus-perf-sample-app.git",
 }
+
+CAUSA_LABELS = {"causa.ai/monitoring": "true"}
 
 def patch_deployment(doc):
     """Patch a single Deployment document in-place."""
