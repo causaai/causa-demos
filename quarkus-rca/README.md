@@ -23,6 +23,7 @@ kind      kubectl      helm      docker (or podman)      git      python3
 ```
 
 - LLM credentials in `llm.env` (copy `llm.env.example` and fill in values)
+- Optional: API tokens in `tokens.env` (copy `tokens.env.example`). `GITHUB_TOKEN` is used by Causa Backend for the GitHub MCP server. `demo.sh` writes it into the cloned installer's `causa-tokens-secrets` manifest before running `install.sh`. It is not used with `--skip-installer`.
 - `kind` is only required when using the default `--target kind`; for `--target openshift` a pre-existing cluster is required
 
 ---

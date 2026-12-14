@@ -158,6 +158,17 @@ log_error() {
 }
 
 ################################################################################
+# log_warning — terminal: bold yellow "[WARN] message"
+# Usage: log_warning "Something is missing but optional"
+################################################################################
+log_warning() {
+    local message="$1"
+    echo -e "${COLOR_BOLD_YELLOW}[WARN] ${message}${COLOR_RESET}" > /dev/tty 2>/dev/null || \
+        echo -e "${COLOR_BOLD_YELLOW}[WARN] ${message}${COLOR_RESET}" >&2
+    write_to_log_file "WARN" "${message}"
+}
+
+################################################################################
 # start_spinner / stop_spinner — mirrors installer spinner behaviour
 # Usage: start_spinner "Installing chaos-lab..."
 #        stop_spinner
