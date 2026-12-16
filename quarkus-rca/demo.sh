@@ -572,6 +572,8 @@ fi
 INSTALLER_DIR="$DEMO_DIR/$INSTALLER_NAME"
 
 if [[ "$SKIP_INSTALLER" == "false" ]]; then
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
     # An interrupted earlier run may have left the token in the cloned
     # manifest; reset it so clone_repo's git pull is not blocked.
     restore_installer_tokens_manifest "$INSTALLER_DIR"
@@ -596,6 +598,15 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         log_error "Expected: $INSTALL_SCRIPT"
         exit 1
     fi
+
+
+
+    # Write llm.env values into the cloned installer's causa-llm-secrets
+    # manifest so install.sh deploys causa-backend with GCP/LLM credentials set.
+    if ! inject_llm_into_installer "$LLM_ENV_FILE" "$INSTALLER_DIR"; then
+        exit 1
+    fi
+
 
     # Write tokens.env values into the cloned installer's causa-tokens-secrets
     # manifest so install.sh deploys causa-backend with GITHUB_TOKEN set.
@@ -646,6 +657,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         2>&1 | tee -a "$LOG_FILE"
     _install_rc=${PIPESTATUS[0]}
 
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
     # Remove the token from the cloned manifest now that it has been applied.
     restore_installer_tokens_manifest "$INSTALLER_DIR"
 
