@@ -1,0 +1,383 @@
+# =============================================================================
+# Quarkus benchmark on Kind: PostgreSQL -> Quarkus app -> 20 s Hyperfoil load
+# =============================================================================
+# One file, one apply. Everything runs in its own namespace,
+# "spring-quarkus-perf-comparison", which this file creates first.
+# Start-up order is enforced by readiness probes and init containers (not by
+# the order of the documents below):
+#
+#   1. PostgreSQL starts and loads the "fruits" schema. It only opens TCP 5432
+#      (and becomes Ready) after the data is loaded.
+#   2. Quarkus waits for PostgreSQL in an init container, then starts.
+#   3. The load-generator Job waits for Quarkus /q/health/ready, then runs
+#      Hyperfoil against GET /fruits (default: 20 s, 20 connections) and exits.
+#
+# To choose duration / connections / output directory, run your own benchmark
+# file, and watch the Hyperfoil console output live, use ./run-test.sh
+# (see README.md).
+#
+# The three images are pulled by the Kind node on first use
+# (imagePullPolicy: IfNotPresent); images already on the node are reused.
+#
+# Which cluster: any existing Kind cluster works (quarkus3-jvm-perf, causa-rca,
+# ...). Only if there is none, create one called quarkus3-jvm-perf.
+# run-test.sh makes this choice automatically.
+#   kind get clusters                                  # list existing clusters
+#   kind create cluster --name quarkus3-jvm-perf       # only if the list is empty
+#
+# Usage - replace <cluster> with the chosen name (the context is kind-<cluster>),
+# and always pin the context so this never lands on another cluster:
+#   kubectl --context kind-<cluster> apply -f deployment.yaml
+#   kubectl --context kind-<cluster> -n spring-quarkus-perf-comparison get pods
+#   kubectl --context kind-<cluster> -n spring-quarkus-perf-comparison logs -f job/hyperfoil-load
+#
+# Re-run only the load (a finished Job can't be restarted, so recreate it):
+#   kubectl --context kind-<cluster> -n spring-quarkus-perf-comparison delete job hyperfoil-load
+#   kubectl --context kind-<cluster> apply -f deployment.yaml
+#
+# Tear everything down (deleting the namespace deletes everything in it):
+#   kubectl --context kind-<cluster> delete namespace spring-quarkus-perf-comparison
+
+---
+# -----------------------------------------------------------------------------
+# Step 0 - Namespace that holds every resource below
+# -----------------------------------------------------------------------------
+# Listed first so it exists before kubectl creates the resources inside it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spring-quarkus-perf-comparison
+
+---
+# -----------------------------------------------------------------------------
+# Step 1a - PostgreSQL seed hook
+# -----------------------------------------------------------------------------
+# The database image ships the schema + data at /tmp/create-postgres-data.sql
+# but does not load it by itself. Its start-up script (run-postgresql) sources
+# every *.sh in /opt/app-root/src/postgresql-start/ while the server listens on
+# its local socket only, so nothing can connect before the data is in place.
+# A container restart reuses the same emptyDir, so the data must be loaded
+# once and only count as loaded once that fully succeeded: the marker file on
+# the data volume is written after the load has committed. Without it, any
+# earlier attempt (e.g. one cut off by a restart) is thrown away by recreating
+# the database empty, as the image first created it, and the load runs again.
+# run-postgresql sources this file under `set -e`, so a failing step stops the
+# start-up (the container restarts and retries) before the marker is written.
+# Because it is sourced, it must never call `exit`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgresql-seed
+  namespace: spring-quarkus-perf-comparison
+data:
+  seed.sh: |
+    seed_marker=/var/lib/pgsql/data/fruits-seeded
+    if [ ! -f "$seed_marker" ]; then
+      dropdb --if-exists "$POSTGRESQL_DATABASE"
+      createdb --owner="$POSTGRESQL_USER" "$POSTGRESQL_DATABASE"
+      psql -v ON_ERROR_STOP=1 -d "$POSTGRESQL_DATABASE" -f /tmp/create-postgres-data.sql
+      touch "$seed_marker"
+    fi
+
+---
+# -----------------------------------------------------------------------------
+# Step 1b - PostgreSQL database
+# -----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgresql
+  namespace: spring-quarkus-perf-comparison
+  labels:
+    app: postgresql
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgresql
+  template:
+    metadata:
+      labels:
+        app: postgresql
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: postgresql
+        image: quay.io/joseph_cho_n/quarkus-postgres:openshift
+        imagePullPolicy: IfNotPresent
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        env:
+        - name: POSTGRESQL_USER
+          value: fruits
+        - name: POSTGRESQL_PASSWORD
+          value: fruits
+        - name: POSTGRESQL_DATABASE
+          value: fruits
+        ports:
+        - containerPort: 5432
+        # Ready = accepting TCP connections, which only happens after seed.sh
+        # has loaded the data (or found the marker of an earlier full load).
+        # `bash -c` lets the image's BASH_ENV put pg_isready on PATH.
+        readinessProbe:
+          exec:
+            command: ["bash", "-c", "pg_isready -h 127.0.0.1 -p 5432"]
+          periodSeconds: 2
+        resources:
+          requests: {cpu: 500m, memory: 512Mi}
+          limits: {cpu: "2", memory: 1Gi}
+        volumeMounts:
+        - name: seed
+          mountPath: /opt/app-root/src/postgresql-start
+        - name: data
+          mountPath: /var/lib/pgsql/data
+      volumes:
+      - name: seed
+        configMap:
+          name: postgresql-seed
+      - name: data
+        emptyDir: {}
+
+---
+# Step 1c - Stable DNS name "postgresql" used in the Quarkus JDBC URL.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgresql
+  namespace: spring-quarkus-perf-comparison
+spec:
+  selector:
+    app: postgresql
+  ports:
+  - port: 5432
+    targetPort: 5432
+
+---
+# -----------------------------------------------------------------------------
+# Step 2a - Quarkus application
+# -----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quarkus3-jvm
+  namespace: spring-quarkus-perf-comparison
+  labels:
+    app: quarkus3-jvm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quarkus3-jvm
+  template:
+    metadata:
+      labels:
+        app: quarkus3-jvm
+        ibm.runtimes.intelligence.monitoring: "true"
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      # Hold the app back until PostgreSQL accepts connections via its Service.
+      # Reuses the database image for pg_isready, so no extra image is pulled.
+      initContainers:
+      - name: wait-for-postgresql
+        image: quay.io/joseph_cho_n/quarkus-postgres:openshift
+        imagePullPolicy: IfNotPresent
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        command: ["bash", "-c"]
+        args:
+        - |
+          until pg_isready -h postgresql -p 5432; do
+            echo "Waiting for PostgreSQL..."
+            sleep 2
+          done
+      containers:
+      - name: quarkus3-jvm
+        image: quay.io/joseph_cho_n/spring-quarkus-perf-quarkus3-jvm:v1.0
+        imagePullPolicy: IfNotPresent
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        env:
+        - name: QUARKUS_DATASOURCE_JDBC_URL
+          value: jdbc:postgresql://postgresql:5432/fruits
+        - name: QUARKUS_DATASOURCE_USERNAME
+          value: fruits
+        - name: QUARKUS_DATASOURCE_PASSWORD
+          value: fruits
+        # The database is PostgreSQL 13 but the app declares a minimum of 14;
+        # without this Hibernate aborts start-up with a version-check error.
+        - name: QUARKUS_HIBERNATE_ORM_DATABASE_VERSION_CHECK_ENABLED
+          value: "false"
+        ports:
+        - containerPort: 8080
+        # Ready only when the app is up AND its database connection is healthy.
+        readinessProbe:
+          httpGet: {path: /q/health/ready, port: 8080}
+          periodSeconds: 2
+        resources:
+          requests: {cpu: "500m", memory: 512Mi}
+          limits: {cpu: "500m", memory: 512Mi}
+
+---
+# Step 2b - Stable DNS name "quarkus3-jvm" targeted by the load generator.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quarkus3-jvm
+  namespace: spring-quarkus-perf-comparison
+spec:
+  selector:
+    app: quarkus3-jvm
+  ports:
+  - port: 8080
+    targetPort: 8080
+
+---
+# -----------------------------------------------------------------------------
+# Step 3a - Hyperfoil benchmark definition
+# -----------------------------------------------------------------------------
+# CONNECTIONS virtual users call GET /fruits back-to-back for LOAD_DURATION.
+# `!param NAME default` is a Hyperfoil template parameter: its value comes from
+# -PNAME=..., which the Job's command builds from each HF_PARAM_NAME env var
+# (see the Job below); otherwise the default is used. The parameter names match
+# fixed-load-hf.yml, so run-test.sh drives both benchmarks the same way.
+# Mounted at /benchmark; run-test.sh --benchmark FILE replaces it for a run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hyperfoil-benchmark
+  namespace: spring-quarkus-perf-comparison
+data:
+  benchmark.hf.yaml: |
+    name: quarkus-fruits
+    http:
+      host: http://quarkus3-jvm:8080
+      sharedConnections: !param CONNECTIONS 200   # one HTTP connection per user
+    phases:
+    - load:
+        always:
+          users: !param CONNECTIONS 200
+          duration: !param LOAD_DURATION 2400s
+          scenario:
+          - getFruits:
+            - httpRequest:
+                GET: /fruits
+
+---
+# -----------------------------------------------------------------------------
+# Step 3b - Load generator (runs once, then completes)
+# -----------------------------------------------------------------------------
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hyperfoil-load
+  namespace: spring-quarkus-perf-comparison
+  # Lets run-test.sh apply everything else first and create this Job only
+  # after PostgreSQL and Quarkus have finished rolling out.
+  labels:
+    app.kubernetes.io/component: load-generator
+spec:
+  backoffLimit: 0             # run the benchmark once; never retry
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      # Wait for Quarkus readiness (which also implies the database is up), and
+      # fail the Job if it isn't ready within 5 minutes. Only this wait is
+      # time-limited, so long load durations are never cut off.
+      # Reuses the load-generator image for curl, so no extra image is pulled.
+      initContainers:
+      - name: wait-for-quarkus
+        image: quay.io/joseph_cho_n/jbang-hyperfoil:latest
+        imagePullPolicy: IfNotPresent
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        command: ["bash", "-c"]
+        args:
+        - |
+          deadline=$((SECONDS + 300))
+          until curl -sf -o /dev/null http://quarkus3-jvm:8080/q/health/ready; do
+            [ "$SECONDS" -lt "$deadline" ] || { echo "Quarkus not ready after 300s"; exit 1; }
+            echo "Waiting for Quarkus..."
+            sleep 2
+          done
+      containers:
+      - name: hyperfoil
+        image: quay.io/joseph_cho_n/jbang-hyperfoil:latest
+        imagePullPolicy: IfNotPresent
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        # Replaces the image entrypoint (hf-run.sh), which has no way to pass
+        # Hyperfoil's --output option (the HTML report).
+        command: ["bash", "-c"]
+        args:
+        - |
+          # Turn each HF_PARAM_<NAME> env var into -P<NAME>=<value>, as hf-run.sh does.
+          params=()
+          for var in $(compgen -e | grep '^HF_PARAM_'); do
+            params+=("-P${var#HF_PARAM_}=${!var}")
+          done
+
+          # Use the file uploaded by run-test.sh --benchmark if there is one,
+          # otherwise the built-in benchmark.
+          benchmark=/benchmark/benchmark.hf.yaml
+          if [ -f /custom-benchmark/benchmark.hf.yaml ]; then
+            benchmark=/custom-benchmark/benchmark.hf.yaml
+          fi
+
+          # Run the benchmark. --output writes the HTML report; its directory
+          # must already exist. Raw run data (all.json, stats/*.csv) is written
+          # to /tmp/hyperfoil/run/0000.
+          # bash as PID 1 ignores SIGTERM without a trap, so deleting the Job
+          # (run-test.sh does on Ctrl-C) would leave the load running for the
+          # whole 30 s grace period. Run Hyperfoil in the background and pass
+          # SIGTERM on to it, so the load stops at once.
+          mkdir -p /tmp/results
+          jbang run --offline -Dio.hyperfoil.rootdir=/tmp/hyperfoil run@hyperfoil \
+            --output /tmp/results/report.html "${params[@]}" "$benchmark" &
+          hf=$!
+          trap 'kill -TERM "$hf" 2>/dev/null; wait "$hf"; exit 143' TERM
+          wait "$hf"
+          rc=$?
+
+          # Files can't be copied out of a finished container. When run-test.sh
+          # asked to keep the results (HF_KEEP_RESULTS=1 - in the environment
+          # from the start, so even a run that ends at once is covered), say so
+          # and stay up - however long the copy takes - until it either
+          # confirms both were copied (/tmp/results-fetched) or gives up on
+          # them (/tmp/results-not-fetched), then exit with Hyperfoil's exit code.
+          # If run-test.sh was killed, release the Job by hand with
+          #   kubectl exec job/hyperfoil-load -c hyperfoil -- touch /tmp/results-fetched
+          # The trap makes deleting the Job stop this wait at once, too.
+          if [ "${HF_KEEP_RESULTS:-}" = 1 ]; then
+            trap 'exit "$rc"' TERM
+            echo "RESULTS_READY"
+            until [ -f /tmp/results-fetched ] || [ -f /tmp/results-not-fetched ]; do sleep 1; done
+            [ -f /tmp/results-fetched ] || echo "Report and run data were not copied out."
+          fi
+          exit "$rc"
+        envFrom:
+        # Run parameters (HF_PARAM_DURATION, HF_PARAM_CONNECTIONS) written by
+        # run-test.sh. Optional: without this ConfigMap the benchmark defaults
+        # apply, so a plain `kubectl apply -f deployment.yaml` still works.
+        - configMapRef:
+            name: hyperfoil-params
+            optional: true
+        # HF_KEEP_RESULTS=1 from run-test.sh. It creates this ConfigMap just
+        # before the Job and deletes it once this container has started, so a
+        # later plain `kubectl apply` Job doesn't wait for a copy nobody makes.
+        - configMapRef:
+            name: hyperfoil-keep-results
+            optional: true
+        resources:
+          requests: {cpu: "1", memory: 512Mi}
+          limits: {cpu: "2", memory: 1Gi}
+        volumeMounts:
+        - name: benchmark
+          mountPath: /benchmark
+        - name: custom-benchmark
+          mountPath: /custom-benchmark
+      volumes:
+      - name: benchmark
+        configMap:
+          name: hyperfoil-benchmark
+      # Benchmark file uploaded by run-test.sh --benchmark. Optional: when the
+      # ConfigMap doesn't exist the directory is empty and the built-in runs.
+      - name: custom-benchmark
+        configMap:
+          name: hyperfoil-custom-benchmark
+          optional: true
