@@ -229,7 +229,8 @@ ensure_namespace() {
 #             All transforms are idempotent.
 #   3. Writes the result preserving YAML document separators (---).
 #
-# Uses pyyaml (stdlib-safe fallback: returns sed-only output if import fails).
+# Requires pyyaml: fails (returns 1) if it is not installed, rather than
+# silently deploying an unpatched manifest without labels/annotations.
 patch_workload_manifest() {
     local _input="$1"
     local _output="$2"
@@ -256,15 +257,14 @@ patch_workload_manifest() {
 
     # ── Pass 2: pyyaml structural patch ───────────────────────────────────
     python3 - "$_sed_out" "$_output" << 'PYEOF'
-import shutil
 import sys
 
 input_path, output_path = sys.argv[1], sys.argv[2]
 try:
     import yaml
 except ImportError:
-    shutil.copyfile(input_path, output_path)
-    sys.exit(0)
+    sys.stderr.write("PyYAML is required to patch the workload manifest. Install it with: pip3 install pyyaml\n")
+    sys.exit(1)
 
 JAFRA_LABELS = {
     "jafra.io/enabled": "true",
