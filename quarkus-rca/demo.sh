@@ -54,6 +54,7 @@ UTILS_FILE="$SCRIPT_DIR/lib/utils.sh"
 UNINSTALL_FILE="$SCRIPT_DIR/lib/uninstall.sh"
 LLM_FILE="$SCRIPT_DIR/lib/llm.sh"
 CAUSA_CONFIG_FILE="$SCRIPT_DIR/lib/causa_config.sh"
+TOKENS_FILE="$SCRIPT_DIR/lib/tokens.sh"
 
 IMAGES_ENV_FILE="$SCRIPT_DIR/images.env"
 if [[ -f "$IMAGES_ENV_FILE" ]]; then
@@ -64,7 +65,7 @@ if [[ -f "$IMAGES_ENV_FILE" ]]; then
     echo -e "\033[0;36m[images.env]\033[0m Image overrides loaded from: $IMAGES_ENV_FILE"
 fi
 
-for _f in "$LOGGING_FILE" "$UTILS_FILE" "$UNINSTALL_FILE" "$LLM_FILE" "$CAUSA_CONFIG_FILE"; do
+for _f in "$LOGGING_FILE" "$UTILS_FILE" "$UNINSTALL_FILE" "$LLM_FILE" "$TOKENS_FILE" "$CAUSA_CONFIG_FILE"; do
     if [[ ! -f "$_f" ]]; then
         echo "ERROR: $(basename "$_f") not found at $_f"
         exit 1
@@ -76,6 +77,8 @@ source "$UTILS_FILE"
 source "$UNINSTALL_FILE"
 source "$LLM_FILE"
 source "$CAUSA_CONFIG_FILE"
+source "$TOKENS_FILE"
+
 
 _demo_exit_trap() { trap '' INT TERM; stop_spinner; exit 130; }
 trap '_demo_exit_trap' INT TERM
@@ -203,6 +206,10 @@ show_help() {
     echo "    Configured via llm.env / environment:"
     echo "        LLM_PROVIDER=vertex-ai-anthropic | anthropic | bob | openai | bedrock | ..."
     echo ""
+    echo "API tokens (optional):"
+    echo "    Configured via tokens.env (cp tokens.env.example tokens.env):"
+    echo "        GITHUB_TOKEN=<github PAT used by Causa Backend for the GitHub MCP server>"
+    echo ""
     echo "Installer repo / branch:"
     echo "    The installer is cloned from INSTALLER_URL at INSTALLER_BRANCH."
     echo "    To permanently use a different repo or branch, edit these variables"
@@ -288,6 +295,9 @@ done
 # LLM env path — used by validate_llm_config / create_llm_secrets / configure_llm_runtime
 # ---------------------------------------------------------------------------
 LLM_ENV_FILE="$SCRIPT_DIR/llm.env"
+
+# Tokens env path — used by validate_tokens_config / inject_tokens_into_installer
+TOKENS_ENV_FILE="$SCRIPT_DIR/tokens.env"
 
 # ---------------------------------------------------------------------------
 # Initialise logging
@@ -556,6 +566,12 @@ if ! validate_llm_config "$LLM_ENV_FILE"; then
 fi
 log_validation_success "LLM Configuration"
 
+# tokens.env is optional (GitHub MCP token) — only warns when missing.
+if ! validate_tokens_config "$TOKENS_ENV_FILE"; then
+    exit 1
+fi
+log_validation_success "Token Configuration"
+
 ensure_directory "$DEMO_DIR"
 cd "$DEMO_DIR" || { log_error "Failed to change directory to $DEMO_DIR"; exit 1; }
 
@@ -581,6 +597,9 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
     # An interrupted earlier run may have left a patched configmap in the
     # clone; reset it so clone_repo's git checkout/pull is not blocked.
     restore_installer_causa_config_manifest "$INSTALLER_DIR"
+    # An interrupted earlier run may have left the token in the cloned
+    # manifest; reset it so clone_repo's git pull is not blocked.
+    restore_installer_tokens_manifest "$INSTALLER_DIR"
 
     start_spinner "Cloning installer (branch: $INSTALLER_BRANCH)..."
     if ! clone_repo "$INSTALLER_URL" "$INSTALLER_DIR" "$INSTALLER_BRANCH" \
@@ -612,6 +631,9 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_DEMO2_REPOSITORY_URL=$PERF_AGENT_DEMO_REPO_URL")
     if ! inject_causa_config_into_installer "$INSTALLER_DIR" ${_CAUSA_CONFIG_OVERRIDES[@]+"${_CAUSA_CONFIG_OVERRIDES[@]}"}; then
         restore_installer_causa_config_manifest "$INSTALLER_DIR"
+    # Write tokens.env values into the cloned installer's causa-tokens-secrets
+    # manifest so install.sh deploys causa-backend with GITHUB_TOKEN set.
+    if ! inject_tokens_into_installer "$TOKENS_ENV_FILE" "$INSTALLER_DIR"; then
         exit 1
     fi
 
@@ -660,6 +682,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
 
     # Reset configmap.yaml now that install.sh has applied it.
     restore_installer_causa_config_manifest "$INSTALLER_DIR"
+    # Remove the token from the cloned manifest now that it has been applied.
+    restore_installer_tokens_manifest "$INSTALLER_DIR"
 
     if [[ $_install_rc -ne 0 ]]; then
         log_error "install.sh failed (exit code: $_install_rc). Check log: $LOG_FILE"
