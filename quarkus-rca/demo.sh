@@ -53,6 +53,7 @@ LOGGING_FILE="$SCRIPT_DIR/lib/logging.sh"
 UTILS_FILE="$SCRIPT_DIR/lib/utils.sh"
 UNINSTALL_FILE="$SCRIPT_DIR/lib/uninstall.sh"
 LLM_FILE="$SCRIPT_DIR/lib/llm.sh"
+CAUSA_CONFIG_FILE="$SCRIPT_DIR/lib/causa_config.sh"
 
 IMAGES_ENV_FILE="$SCRIPT_DIR/images.env"
 if [[ -f "$IMAGES_ENV_FILE" ]]; then
@@ -63,7 +64,7 @@ if [[ -f "$IMAGES_ENV_FILE" ]]; then
     echo -e "\033[0;36m[images.env]\033[0m Image overrides loaded from: $IMAGES_ENV_FILE"
 fi
 
-for _f in "$LOGGING_FILE" "$UTILS_FILE" "$UNINSTALL_FILE" "$LLM_FILE"; do
+for _f in "$LOGGING_FILE" "$UTILS_FILE" "$UNINSTALL_FILE" "$LLM_FILE" "$CAUSA_CONFIG_FILE"; do
     if [[ ! -f "$_f" ]]; then
         echo "ERROR: $(basename "$_f") not found at $_f"
         exit 1
@@ -74,6 +75,7 @@ source "$LOGGING_FILE"
 source "$UTILS_FILE"
 source "$UNINSTALL_FILE"
 source "$LLM_FILE"
+source "$CAUSA_CONFIG_FILE"
 
 _demo_exit_trap() { trap '' INT TERM; stop_spinner; exit 130; }
 trap '_demo_exit_trap' INT TERM
@@ -92,6 +94,9 @@ TERMINATE=false
 DELETE_CLUSTER=false
 SKIP_INSTALLER=false
 SKIP_WORKLOAD=false
+# causa-config overrides — empty means "leave the installer default as-is"
+PERFORMANCE_AGENT_ENABLED=""
+PERF_AGENT_DEMO_REPO_URL=""
 DEMO_DIR="$SCRIPT_DIR/artifacts"
 
 WORKLOAD_APP_NAME="quarkus-perf"
@@ -140,7 +145,7 @@ PORTFORWARD_PID_FILE="$DEMO_DIR/.portforward.pids"
 show_help() {
     echo "Quarkus RCA Demo Script"
     echo ""
-    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [-h]"
+    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [--performance-agent-enabled true|false] [--perf-agent-demo-repo-url URL] [-h]"
     echo ""
     echo "Options:"
     echo "    --target TARGET          Target platform: kind, openshift, vm, etc. (default: kind)"
@@ -168,6 +173,14 @@ show_help() {
     echo "                             Default: https://github.com/causaai/chaos-lab.git"
     echo "    --chaos-lab-branch BRANCH  Branch to check out from the chaos-lab repo"
     echo "                               Default: main"
+    echo "    --performance-agent-enabled true|false"
+    echo "                             Sets CAUSA_ORCHESTRATOR_PERFORMANCE_AGENT_ENABLED in the"
+    echo "                             installer's causa-config before install.sh runs."
+    echo "                             Default: unchanged (installer value is used)"
+    echo "    --perf-agent-demo-repo-url URL"
+    echo "                             Sets CAUSA_ORCHESTRATOR_DEMO2_REPOSITORY_URL in the"
+    echo "                             installer's causa-config before install.sh runs."
+    echo "                             Default: unchanged (installer value is used)"
     echo "    -h                       Show this help message"
     echo ""
     echo "MCP server registration:"
@@ -260,6 +273,12 @@ while [[ $# -gt 0 ]]; do
         --chaos-lab-branch)
             [[ -z "${2:-}" ]] && { echo "ERROR: value required for --chaos-lab-branch" >&2; exit 1; }
             CHAOS_LAB_BRANCH="$2"; shift 2 ;;
+        --performance-agent-enabled)
+            [[ "${2:-}" == "true" || "${2:-}" == "false" ]] || { echo "ERROR: --performance-agent-enabled requires true or false" >&2; exit 1; }
+            PERFORMANCE_AGENT_ENABLED="$2"; shift 2 ;;
+        --perf-agent-demo-repo-url)
+            [[ -z "${2:-}" ]] && { echo "ERROR: value required for --perf-agent-demo-repo-url" >&2; exit 1; }
+            PERF_AGENT_DEMO_REPO_URL="$2"; shift 2 ;;
         -h) show_help; exit 0 ;;
         *)  echo "ERROR: Invalid option: $1" >&2; echo "Use -h for help"; exit 1 ;;
     esac
@@ -298,6 +317,8 @@ else
     print_kv_row "Installer Branch" "$INSTALLER_BRANCH"
     print_kv_row "Chaos Lab URL"    "$CHAOS_LAB_URL"
     print_kv_row "Chaos Lab Branch" "$CHAOS_LAB_BRANCH"
+    [[ -n "$PERFORMANCE_AGENT_ENABLED" ]] && print_kv_row "Performance Agent" "$PERFORMANCE_AGENT_ENABLED"
+    [[ -n "$PERF_AGENT_DEMO_REPO_URL" ]] && print_kv_row "Perf Agent Demo Repo" "$PERF_AGENT_DEMO_REPO_URL"
     echo "" >/dev/tty 2>/dev/null || true
 fi
 
@@ -557,6 +578,10 @@ fi
 INSTALLER_DIR="$DEMO_DIR/$INSTALLER_NAME"
 
 if [[ "$SKIP_INSTALLER" == "false" ]]; then
+    # An interrupted earlier run may have left a patched configmap in the
+    # clone; reset it so clone_repo's git checkout/pull is not blocked.
+    restore_installer_causa_config_manifest "$INSTALLER_DIR"
+
     start_spinner "Cloning installer (branch: $INSTALLER_BRANCH)..."
     if ! clone_repo "$INSTALLER_URL" "$INSTALLER_DIR" "$INSTALLER_BRANCH" \
             2>&1 | sed 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE"; then
@@ -575,6 +600,18 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
     if [[ ! -f "$INSTALL_SCRIPT" ]]; then
         log_error "install.sh not found in $INSTALLER_DIR (branch: $INSTALLER_BRANCH)"
         log_error "Expected: $INSTALL_SCRIPT"
+        exit 1
+    fi
+
+    # Write CLI overrides into the cloned installer's causa-config manifest so
+    # install.sh deploys causa-backend with them. Only flags that were passed.
+    _CAUSA_CONFIG_OVERRIDES=()
+    [[ -n "$PERFORMANCE_AGENT_ENABLED" ]] && \
+        _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_PERFORMANCE_AGENT_ENABLED=$PERFORMANCE_AGENT_ENABLED")
+    [[ -n "$PERF_AGENT_DEMO_REPO_URL" ]] && \
+        _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_DEMO2_REPOSITORY_URL=$PERF_AGENT_DEMO_REPO_URL")
+    if ! inject_causa_config_into_installer "$INSTALLER_DIR" ${_CAUSA_CONFIG_OVERRIDES[@]+"${_CAUSA_CONFIG_OVERRIDES[@]}"}; then
+        restore_installer_causa_config_manifest "$INSTALLER_DIR"
         exit 1
     fi
 
@@ -621,6 +658,9 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         2>&1 | tee -a "$LOG_FILE"
     _install_rc=${PIPESTATUS[0]}
 
+    # Reset configmap.yaml now that install.sh has applied it.
+    restore_installer_causa_config_manifest "$INSTALLER_DIR"
+
     if [[ $_install_rc -ne 0 ]]; then
         log_error "install.sh failed (exit code: $_install_rc). Check log: $LOG_FILE"
         exit 1
@@ -629,6 +669,9 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
 else
     log_install_success "Skipping installer (--skip-installer flag set)"
     log_file_only "Installer skipped by user"
+    if [[ -n "$PERFORMANCE_AGENT_ENABLED" || -n "$PERF_AGENT_DEMO_REPO_URL" ]]; then
+        log_warning "--performance-agent-enabled / --perf-agent-demo-repo-url ignored with --skip-installer"
+    fi
     INSTALLER_DIR="${INSTALLER_DIR:-}"
 fi
 
