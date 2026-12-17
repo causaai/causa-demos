@@ -100,6 +100,7 @@ SKIP_WORKLOAD=false
 # causa-config overrides — empty means "leave the installer default as-is"
 PERFORMANCE_AGENT_ENABLED=""
 PERF_AGENT_DEMO_REPO_URL=""
+ENABLE_SCM_AGENT_RETRY=false
 DEMO_DIR="$SCRIPT_DIR/artifacts"
 
 WORKLOAD_APP_NAME="quarkus-perf"
@@ -148,7 +149,7 @@ PORTFORWARD_PID_FILE="$DEMO_DIR/.portforward.pids"
 show_help() {
     echo "Quarkus RCA Demo Script"
     echo ""
-    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [--performance-agent-enabled true|false] [--perf-agent-demo-repo-url URL] [-h]"
+    echo "Usage: $0 [--target TARGET] [-n namespace] [--skill-path DIR] [-t] [--delete-cluster] [--skip-installer] [--skip-workload] [--installer-url URL] [--installer-branch BRANCH] [--chaos-lab-url URL] [--chaos-lab-branch BRANCH] [--performance-agent-enabled true|false] [--perf-agent-demo-repo-url URL] [--enable-scm-agent-retry] [-h]"
     echo ""
     echo "Options:"
     echo "    --target TARGET          Target platform: kind, openshift, vm, etc. (default: kind)"
@@ -183,6 +184,12 @@ show_help() {
     echo "    --perf-agent-demo-repo-url URL"
     echo "                             Sets CAUSA_ORCHESTRATOR_DEMO2_REPOSITORY_URL in the"
     echo "                             installer's causa-config before install.sh runs."
+    echo "                             Default: unchanged (installer value is used)"
+    echo "    --enable-scm-agent-retry"
+    echo "                             Sets CAUSA_ORCHESTRATOR_SCM_AGENT_RETRY to \"1\" in the"
+    echo "                             installer's causa-config before install.sh runs, so the"
+    echo "                             scm-agent always raises a new PR instead of reusing an"
+    echo "                             existing PR/branch for the issue."
     echo "                             Default: unchanged (installer value is used)"
     echo "    -h                       Show this help message"
     echo ""
@@ -286,6 +293,8 @@ while [[ $# -gt 0 ]]; do
         --perf-agent-demo-repo-url)
             [[ -z "${2:-}" ]] && { echo "ERROR: value required for --perf-agent-demo-repo-url" >&2; exit 1; }
             PERF_AGENT_DEMO_REPO_URL="$2"; shift 2 ;;
+        --enable-scm-agent-retry)
+            ENABLE_SCM_AGENT_RETRY=true; shift ;;
         -h) show_help; exit 0 ;;
         *)  echo "ERROR: Invalid option: $1" >&2; echo "Use -h for help"; exit 1 ;;
     esac
@@ -329,6 +338,7 @@ else
     print_kv_row "Chaos Lab Branch" "$CHAOS_LAB_BRANCH"
     [[ -n "$PERFORMANCE_AGENT_ENABLED" ]] && print_kv_row "Performance Agent" "$PERFORMANCE_AGENT_ENABLED"
     [[ -n "$PERF_AGENT_DEMO_REPO_URL" ]] && print_kv_row "Perf Agent Demo Repo" "$PERF_AGENT_DEMO_REPO_URL"
+    [[ "$ENABLE_SCM_AGENT_RETRY" == "true" ]] && print_kv_row "SCM Agent Retry" "1"
     echo "" >/dev/tty 2>/dev/null || true
 fi
 
@@ -629,6 +639,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_PERFORMANCE_AGENT_ENABLED=$PERFORMANCE_AGENT_ENABLED")
     [[ -n "$PERF_AGENT_DEMO_REPO_URL" ]] && \
         _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_DEMO2_REPOSITORY_URL=$PERF_AGENT_DEMO_REPO_URL")
+    [[ "$ENABLE_SCM_AGENT_RETRY" == "true" ]] && \
+        _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_SCM_AGENT_RETRY=1")
     if ! inject_causa_config_into_installer "$INSTALLER_DIR" ${_CAUSA_CONFIG_OVERRIDES[@]+"${_CAUSA_CONFIG_OVERRIDES[@]}"}; then
         restore_installer_causa_config_manifest "$INSTALLER_DIR"
     # Write tokens.env values into the cloned installer's causa-tokens-secrets
@@ -693,8 +705,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
 else
     log_install_success "Skipping installer (--skip-installer flag set)"
     log_file_only "Installer skipped by user"
-    if [[ -n "$PERFORMANCE_AGENT_ENABLED" || -n "$PERF_AGENT_DEMO_REPO_URL" ]]; then
-        log_warning "--performance-agent-enabled / --perf-agent-demo-repo-url ignored with --skip-installer"
+    if [[ -n "$PERFORMANCE_AGENT_ENABLED" || -n "$PERF_AGENT_DEMO_REPO_URL" || "$ENABLE_SCM_AGENT_RETRY" == "true" ]]; then
+        log_warning "--performance-agent-enabled / --perf-agent-demo-repo-url / --enable-scm-agent-retry ignored with --skip-installer"
     fi
     INSTALLER_DIR="${INSTALLER_DIR:-}"
 fi
