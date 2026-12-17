@@ -69,6 +69,7 @@ cd causa-demos/quarkus-rca
 | `--installer-branch BRANCH` | `main`                                 | Branch to check out from the installer repo.                            |
 | `--chaos-lab-url URL`       | `https://github.com/causaai/chaos-lab.git` | Git URL of the chaos-lab repo.                                          |
 | `--chaos-lab-branch BRANCH` | `main`                                     | Branch to check out from the chaos-lab repo.                            |
+| `--enable-scm-agent-retry`  | —                                          | Set `CAUSA_ORCHESTRATOR_SCM_AGENT_RETRY` to `"1"` in the installer's `causa-config`, so the scm-agent always raises a new PR instead of reusing an existing one. Ignored with `--skip-installer`. |
 | `-t`                        | —                                          | Terminate mode: clean up all resources (keeps the Kind cluster).        |
 | `--delete-cluster`          | —                                          | Also delete the Kind cluster. Must be used with `-t`.                   |
 | `-h`                        | —                                          | Show help.                                                              |
