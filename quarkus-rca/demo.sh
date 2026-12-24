@@ -607,6 +607,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
     # An interrupted earlier run may have left a patched configmap in the
     # clone; reset it so clone_repo's git checkout/pull is not blocked.
     restore_installer_causa_config_manifest "$INSTALLER_DIR"
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
     # An interrupted earlier run may have left the token in the cloned
     # manifest; reset it so clone_repo's git pull is not blocked.
     restore_installer_tokens_manifest "$INSTALLER_DIR"
@@ -643,6 +645,15 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
         _CAUSA_CONFIG_OVERRIDES+=("CAUSA_ORCHESTRATOR_SCM_AGENT_RETRY=1")
     if ! inject_causa_config_into_installer "$INSTALLER_DIR" ${_CAUSA_CONFIG_OVERRIDES[@]+"${_CAUSA_CONFIG_OVERRIDES[@]}"}; then
         restore_installer_causa_config_manifest "$INSTALLER_DIR"
+
+
+    # Write llm.env values into the cloned installer's causa-llm-secrets
+    # manifest so install.sh deploys causa-backend with GCP/LLM credentials set.
+    if ! inject_llm_into_installer "$LLM_ENV_FILE" "$INSTALLER_DIR"; then
+        exit 1
+    fi
+
+
     # Write tokens.env values into the cloned installer's causa-tokens-secrets
     # manifest so install.sh deploys causa-backend with GITHUB_TOKEN set.
     if ! inject_tokens_into_installer "$TOKENS_ENV_FILE" "$INSTALLER_DIR"; then
@@ -694,6 +705,8 @@ if [[ "$SKIP_INSTALLER" == "false" ]]; then
 
     # Reset configmap.yaml now that install.sh has applied it.
     restore_installer_causa_config_manifest "$INSTALLER_DIR"
+
+    restore_installer_llm_manifest "$INSTALLER_DIR"
     # Remove the token from the cloned manifest now that it has been applied.
     restore_installer_tokens_manifest "$INSTALLER_DIR"
 
